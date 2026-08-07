@@ -650,20 +650,24 @@ class Site(Base):
                 offsite["path"],
             )
             region = auth.get("REGION")
+            # EUCLIDEUM_R2_ENDPOINT: honour a custom S3 endpoint so offsite
+            # backups can target Cloudflare R2 (or any S3-compatible store).
+            # Press already sends ENDPOINT_URL in this auth dict; without using
+            # it boto3 defaults to AWS and builds
+            # <bucket>.s3.<region>.amazonaws.com, which does not resolve for R2.
+            # Only passed when set, so stock AWS behaviour is unchanged.
+            endpoint_url = auth.get("ENDPOINT_URL") or None
 
+            client_kwargs = {
+                "aws_access_key_id": auth["ACCESS_KEY"],
+                "aws_secret_access_key": auth["SECRET_KEY"],
+            }
             if region:
-                s3 = boto3.client(
-                    "s3",
-                    aws_access_key_id=auth["ACCESS_KEY"],
-                    aws_secret_access_key=auth["SECRET_KEY"],
-                    region_name=region,
-                )
-            else:
-                s3 = boto3.client(
-                    "s3",
-                    aws_access_key_id=auth["ACCESS_KEY"],
-                    aws_secret_access_key=auth["SECRET_KEY"],
-                )
+                client_kwargs["region_name"] = region
+            if endpoint_url:
+                client_kwargs["endpoint_url"] = endpoint_url
+
+            s3 = boto3.client("s3", **client_kwargs)
 
             for backup_file in backup_files.values():
                 file_name = backup_file["file"].split(os.sep)[-1]
@@ -1055,7 +1059,19 @@ print(">>>" + frappe.session.sid + "<<<")
                 providers = {
                     "AWS S3": ("AWS", f"s3.{auth['REGION']}.amazonaws.com"),
                 }
-                rclone_provider, endpoint = providers[auth["PROVIDER"]]
+                # EUCLIDEUM_R2_ENDPOINT: an explicit ENDPOINT_URL always wins.
+                # Press sends PROVIDER="AWS S3" even for an S3-compatible store
+                # like Cloudflare R2, so deriving the endpoint from REGION would
+                # silently upload to AWS instead of the configured bucket host.
+                # Falling back to the provider map keeps stock AWS behaviour, and
+                # defaulting the provider to "Other" means an unmapped label with
+                # an explicit endpoint no longer raises KeyError.
+                explicit_endpoint = auth.get("ENDPOINT_URL")
+                if explicit_endpoint:
+                    rclone_provider = providers.get(auth.get("PROVIDER"), ("Other", None))[0]
+                    endpoint = explicit_endpoint.split("://", 1)[-1].rstrip("/")
+                else:
+                    rclone_provider, endpoint = providers[auth["PROVIDER"]]
                 s3_flags = [
                     "--s3-provider",
                     rclone_provider,
